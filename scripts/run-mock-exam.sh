@@ -28,11 +28,12 @@ Examples:
   bash scripts/run-mock-exam.sh 2         # Mock Exam 02, 120 minutes
   bash scripts/run-mock-exam.sh 1 90      # Mock Exam 01, 90 minutes
 
-Available Exams:
-  01 — Mock Exam 01 (15 questions)
-  02 — Mock Exam 02 (15 questions)
+Fixed Mock Exams:
+  01 — Mock Exam 01 (15 written tasks)
+  02 — Mock Exam 02 (15 written tasks)
 
 Use a second terminal for kubectl commands while the timer runs.
+For broken-cluster troubleshooting scenarios, use the exercise directories under exercises/ instead.
 EOF
 }
 

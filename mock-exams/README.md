@@ -19,6 +19,17 @@ bash scripts/run-mock-exam.sh 1 90
 
 The runner shows the questions and starts the timer after you press Enter. Keep it open and use a second terminal for `kubectl`. Notes can go in `/tmp/cka-exam-answers/`; the runner creates that directory for you.
 
+## Fixed Mocks vs. Broken-Cluster Scenarios
+
+These two fixed mock exams are **baseline practice sessions**: 15 written tasks, a timer, and a solution file. They are useful for practicing time management and spotting weak domains.
+
+The exercise folders are a different format. Scenarios such as cluster, node, CNI, storage, or endpoint failures should start in a broken or pre-seeded state. Use them separately from the fixed mocks:
+
+- Fixed mock: solve a mixed set under a 120-minute timer.
+- Scenario lab: prepare the broken state, diagnose the problem, verify the repair, then clean up.
+
+Do not present scenario results as real CKA exam questions or use the fixed-mock score as a pass guarantee.
+
 ## Before You Start
 
 Use a disposable practice cluster, not a production or shared cluster. Some tasks involve node maintenance or certificate renewal and can disrupt the control plane.
@@ -38,6 +49,18 @@ The mock titles use Kubernetes 1.37 to match this repository's current target. C
 7. **Analyze mistakes** — Identify pattern (RBAC? Storage? Networking?)
 
 ---
+
+## Scenario Practice
+
+Use scenario labs from `exercises/` when you need to troubleshoot a cluster that is already in a broken or misconfigured state. Each scenario should define:
+
+- the cluster type and prerequisites
+- the broken starting state
+- commands or steps to confirm the fault
+- the observable state after repair
+- cleanup for the lab resources
+
+A scenario is different from a fixed mock: it tests diagnosis and end-to-end repair rather than a list of written tasks answered under a timer.
 
 ## Reviewing Your Work
 
