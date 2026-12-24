@@ -1701,8 +1701,8 @@ ETCDCTL_API=3 etcdctl snapshot restore /tmp/etcd-backup.db \
 
 # 2. Update etcd manifest to use the restored directory
 sudo vi /etc/kubernetes/manifests/etcd.yaml
-# Change --data-dir=/var/lib/etcd → --data-dir=/var/lib/etcd-restored
-# Change hostPath path: /var/lib/etcd → /var/lib/etcd-restored
+# In the default kubeadm manifest, change only the etcd-data volume's hostPath.path
+# to /var/lib/etcd-restored. Keep mountPath and --data-dir at /var/lib/etcd.
 
 # 3. Wait for etcd to restart (it's a static pod)
 # kubectl may be unresponsive for 30-60 seconds — that's normal
@@ -2030,12 +2030,11 @@ set shiftwidth=2
 
 ### 4. etcd restore — forgetting to update hostPath
 
-This one burned me on my second practice exam. I restored etcd to `/var/lib/etcd-restored` and updated the `--data-dir` flag. Cluster came back but all my previous resources were gone. Turns out the `hostPath.path` in the volume section was still pointing to the old `/var/lib/etcd`. The etcd process and the volume mount have to agree, or you're reading from the wrong directory.
+This one burned me on my second practice exam. I restored etcd to `/var/lib/etcd-restored` and updated the `--data-dir` flag. Cluster came back but all my previous resources were gone. Turns out the `hostPath.path` in the volume section was still pointing to the old `/var/lib/etcd`. In the default kubeadm manifest, the etcd-data volume mounts the host directory at `/var/lib/etcd` inside the container.
 
 ```yaml
-# Must update BOTH:
-# 1. --data-dir=/var/lib/etcd-restored
-# 2. volumes[].hostPath.path: /var/lib/etcd-restored
+# Change only the etcd-data volume's hostPath.path to /var/lib/etcd-restored.
+# Keep mountPath and --data-dir at /var/lib/etcd inside the container.
 ```
 
 ### 5. Drain without --ignore-daemonsets
@@ -2209,8 +2208,8 @@ ETCDCTL_API=3 etcdctl snapshot restore /opt/etcd-backup.db \
 
 # Update etcd manifest
 sudo vi /etc/kubernetes/manifests/etcd.yaml
-# Change --data-dir=/var/lib/etcd → --data-dir=/var/lib/etcd-restored
-# Change hostPath path: /var/lib/etcd → /var/lib/etcd-restored
+# In the default kubeadm manifest, change only the etcd-data volume's hostPath.path
+# to /var/lib/etcd-restored. Keep mountPath and --data-dir at /var/lib/etcd.
 
 # Wait for etcd to restart
 # kubectl may hang for 30-60s — that's normal
@@ -3064,8 +3063,8 @@ ETCDCTL_API=3 etcdctl snapshot restore /opt/etcd-snapshot.db \
 
 # Update etcd manifest
 sudo vi /etc/kubernetes/manifests/etcd.yaml
-# 1. Change --data-dir=/var/lib/etcd to --data-dir=/var/lib/etcd-from-backup
-# 2. In volumes section, change hostPath path from /var/lib/etcd to /var/lib/etcd-from-backup
+# In the default kubeadm manifest, change only the etcd-data volume's hostPath.path
+# to /var/lib/etcd-from-backup. Keep mountPath and --data-dir at /var/lib/etcd.
 
 # Wait for etcd to restart
 # kubectl may hang for 30-60s — that's normal
