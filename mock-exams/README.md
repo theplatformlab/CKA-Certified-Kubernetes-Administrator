@@ -62,6 +62,13 @@ Use scenario labs from `exercises/` when you need to troubleshoot a cluster that
 
 A scenario is different from a fixed mock: it tests diagnosis and end-to-end repair rather than a list of written tasks answered under a timer.
 
+### Local Kind Labs
+
+Kind companion labs are available for the supported tasks in each fixed mock. They document their coverage and exclusions; they do not represent a complete reproduction of every question.
+
+- [Mock Exam 01 kind lab](mock-1/lab/README.md)
+- [Mock Exam 02 kind lab](mock-2/lab/README.md)
+
 ## Reviewing Your Work
 
 There is no official score mapping for these mocks. The real exam uses task weighting, while these practice questions do not provide a validated scoring model. Use your results to spot gaps, not to decide from one number whether you will pass.

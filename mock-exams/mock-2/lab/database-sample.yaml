@@ -1,0 +1,8 @@
+apiVersion: example.com/v1alpha1
+kind: Database
+metadata:
+  name: sample-db
+  namespace: crd-lab
+spec:
+  engine: PostgreSQL
+  version: "16"
