@@ -4,10 +4,17 @@
 
 Create PersistentVolumes, PersistentVolumeClaims, and mount them into pods. This covers static provisioning and StorageClass basics. You'll verify not just that the PVC binds, but that a consuming Pod can successfully schedule and use the storage.
 
+## Lab Requirements
+
+- Cluster: kind or kubeadm; a multi-node cluster is supported
+- Components: None
+- Access: kubectl access; kind requires Docker access for node-file cleanup, while kubeadm requires SSH and sudo on the selected storage node
+- Test record: Not tested
+
 ## Tasks
 
 1. Create a namespace called `exercise-12`
-2. Create a PersistentVolume named `my-pv` with:
+2. Create a PersistentVolume named `my-pv` with node affinity set to the node that provides its hostPath:
    - Capacity: 1Gi
    - AccessMode: ReadWriteOnce
    - StorageClass: `manual`
@@ -37,6 +44,7 @@ Create PersistentVolumes, PersistentVolumeClaims, and mount them into pods. This
 - With `Delete`, deleting the PVC deletes the PV and its data
 - Use `k get pv`, `k get pvc -n <ns>`, and `k get pods -n <ns>` to verify all three: PV exists, PVC is Bound, Pod is Running
 - **Namespace enforcement:** `my-pvc` is in `exercise-12`, so `storage-consumer` Pod must also be in `exercise-12`. Reference the PVC by name (`claimName: my-pvc`); the Pod will look for it in the same namespace.
+- **Node-local storage:** A `hostPath` exists on one node only. Set PV node affinity to that node; the scheduler will place a Pod using the bound PV there too.
 
 </details>
 
@@ -71,7 +79,6 @@ Create PersistentVolumes, PersistentVolumeClaims, and mount them into pods. This
 
 5. Problems still persist?
    └─ k get events -n <ns> → look for PVC event errors
-   └─ Check node: does hostPath directory exist? `ssh node; ls /data/exercise-12`
    └─ Check RBAC: does kubelet have permissions? (rare but possible)
 ```
 
@@ -107,7 +114,7 @@ Create PersistentVolumes, PersistentVolumeClaims, and mount them into pods. This
 
 > **hostPath Directory Must Exist on Node**
 >
-> Created PV with `hostPath: /data/exercise-12` but forgot to `mkdir -p /data/exercise-12` on the node. Pod stayed Pending. The node has to have the backing directory, and if running on a multi-node cluster, the Pod might land on a node that doesn't have it. Consider this when designing storage tests.
+> A hostPath belongs to the node, not to the kubectl client machine. With `type: DirectoryOrCreate`, kubelet creates the directory on the selected node when it mounts the volume. Add PV node affinity so the Pod cannot land on a different node.
 
 > **Real cluster behavior + common failure causes**
 >
@@ -117,8 +124,8 @@ Create PersistentVolumes, PersistentVolumeClaims, and mount them into pods. This
 > - PV and PVC `accessModes` do not match exactly
 > - `storageClassName` values differ (`manual` vs `standard`)
 > - PVC and Pod are in different namespaces
-> - the hostPath directory does not exist on the node
-> - the Pod is scheduled to a node without the backing directory
+> - PV node affinity does not target the node containing the hostPath
+> - the path or its permissions prevent the container from writing
 > - events show a mount or scheduling issue even when the YAML looks correct
 >
 > Always validate with `k get pv`, `k get pvc`, `k get pod`, and `k get events` before concluding the storage setup is healthy.
@@ -193,7 +200,9 @@ k get pvc my-pvc -n exercise-12
 # Status should be: Bound
 
 # Step 3: Verify Pod is RUNNING (this proves end-to-end storage works)
-k get pods -n exercise-12
+k get pods -n exercise-12 -o wide
+k get pv my-pv -o yaml
+# The Pod's NODE must match the hostname in the PV's nodeAffinity.
 # storage-consumer should be Ready 1/1 and Running
 
 # Step 4: Verify file persists after pod recreation
@@ -207,7 +216,13 @@ k get pv my-pv
 # Cleanup
 k delete ns exercise-12
 k delete pv my-pv
-sudo rm -rf /data/exercise-12
+
+# kind: get the node container name with `kind get nodes --name <cluster-name>`.
+# Removes only the marker file; rmdir leaves unexpected data untouched.
+docker exec <kind-node-container> sh -c 'rm -f -- /data/exercise-12/test.txt && rmdir -- /data/exercise-12'
+
+# kubeadm: run on the node selected by the PV's node affinity.
+ssh <storage-node-name> 'sudo rm -f -- /data/exercise-12/test.txt && sudo rmdir -- /data/exercise-12'
 ```
 
 <details>
@@ -216,8 +231,9 @@ sudo rm -rf /data/exercise-12
 ```bash
 k create ns exercise-12
 
-# Create the host directory (on the node)
-sudo mkdir -p /data/exercise-12
+k get nodes -o wide
+# Choose the storage node and use its kubernetes.io/hostname label in the PV below.
+k get node <storage-node-name> -o jsonpath='{.metadata.labels.kubernetes\.io/hostname}{"\n"}'
 ```
 
 ```yaml
@@ -233,8 +249,17 @@ spec:
   - ReadWriteOnce
   persistentVolumeReclaimPolicy: Retain
   storageClassName: manual
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+      - matchExpressions:
+        - key: kubernetes.io/hostname
+          operator: In
+          values:
+          - <storage-node-hostname>
   hostPath:
     path: /data/exercise-12
+    type: DirectoryOrCreate
 ```
 
 ```yaml
