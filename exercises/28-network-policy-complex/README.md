@@ -7,7 +7,7 @@ Create multi-namespace NetworkPolicies with ingress/egress rules with careful la
 ## Lab Requirements
 
 - Cluster: disposable cluster with Calico or another NetworkPolicy-enforcing CNI
-- Components: CoreDNS, DNS egress, frontend/backend/database test workloads
+- Components: CoreDNS and a CNI that enforces Kubernetes NetworkPolicy
 - Access: permission to create namespaces, Pods, Services, and NetworkPolicies
 - Test record: Not tested
 
@@ -35,25 +35,45 @@ NetworkPolicy resources exist across all Kubernetes clusters, but whether they'r
 
 If your CNI doesn't enforce policies, the NetworkPolicy objects exist but traffic flows freely. Exam clusters use enforcing CNIs (usually Calico). For testing locally, verify your CNI supports NetworkPolicy before debugging.
 
+## Setup
+
+Run the fixture setup from the repository root. It creates three lab-owned namespaces and working endpoints: frontend HTTP on 8080, backend HTTP on 8080 and 8081, and Redis on 6379. It tests those connections before any NetworkPolicy is applied, so a later failure can be attributed to policy behavior rather than a missing listener.
+
+```bash
+bash exercises/28-network-policy-complex/setup.sh
+```
+
+The namespaces are `ex28-frontend`, `ex28-backend`, and `ex28-database` to avoid collisions with other exercises. Setup refuses to reuse unowned namespaces. Do not apply policies until its baseline checks pass. At this point the verifier should score `3/6`: the three intended paths work, and the three paths that your policies must block still work.
+
 ## Tasks
 
-1. Create 3 namespaces: `frontend`, `backend`, `database`
-2. Deploy apps:
-   - Frontend (nginx): labels `tier=frontend`
-   - Backend (busybox): labels `tier=backend`
-   - Database (redis): labels `tier=database`
-3. Create NetworkPolicies:
-   - Allow frontend → backend (only port 8080)
-   - Allow backend → database (only port 6379)
-   - Deny all other traffic initially (prefer-deny ingress)
-   - Allow DNS egress (UDP 53) to kube-dns for all pods
-4. **Explicitly test connectivity** to confirm policies are enforced:
-   - Frontend CAN reach backend on 8080 only
-   - Frontend CANNOT reach database
-   - Backend CAN reach database on 6379
-   - Backend CANNOT reach frontend
-5. Verify DNS still works from all namespaces (tests egress rules)
-6. If policies don't enforce, verify CNI supports NetworkPolicy
+1. Inspect the seeded Pods, Services, and labels. Confirm the baseline HTTP and Redis endpoints work.
+2. Isolate ingress and egress in all three namespaces with default-deny policies.
+3. Allow DNS egress from all three namespaces to CoreDNS on UDP and TCP port 53.
+4. Allow frontend egress to backend on TCP 8080, and matching backend ingress from frontend on TCP 8080.
+5. Allow backend egress to database on TCP 6379, and matching database ingress from backend on TCP 6379.
+6. Do not allow frontend to backend port 8081, frontend to database, or backend to frontend.
+7. Run the verifier. All six checks must pass; a denied flow that still connects means the CNI may not enforce NetworkPolicy or a policy is too broad.
+
+The expected traffic matrix is:
+
+| Source | Destination | Expected |
+|---|---|---|
+| frontend | backend:8080 | Allowed |
+| frontend | backend:8081 | Denied |
+| frontend | database:6379 | Denied |
+| backend | database:6379 | Allowed |
+| backend | frontend:8080 | Denied |
+| all three namespaces | Kubernetes DNS:53 UDP/TCP | Allowed |
+
+For quick verification from learner shells, the frontend and backend Pods can act as HTTP/TCP clients:
+
+```bash
+kubectl exec deployment/frontend-web -n ex28-frontend -- \
+  wget -qO- http://backend-api.ex28-backend.svc.cluster.local:8080/
+kubectl exec deployment/backend-api -n ex28-backend -- \
+  nc -z -w 3 database-redis.ex28-database.svc.cluster.local 6379
+```
 
 ## Key Learning
 
@@ -71,8 +91,8 @@ If your CNI doesn't enforce policies, the NetworkPolicy objects exist but traffi
 
 - **Check CNI enforcement first:** `k get pods -n kube-system | grep -i cni` or `kubectl describe node` to see CNI plugin
 - For cross-namespace policies: use `namespaceSelector` with namespace labels (label namespaces first!)
-- DNS rule: egress with `to: []` and `ports: [{protocol: UDP, port: 53}]` (empty `to` means all destinations)
-- Test connectivity with **explicit port**: `k exec <pod> -- curl http://service.namespace.svc.cluster.local:8080`
+- DNS rule: combine the `kube-system` namespace selector and the `k8s-app=kube-dns` Pod selector in one peer, then allow UDP and TCP port 53
+- Test connectivity with **explicit port**: `k exec deployment/frontend-web -n ex28-frontend -- wget -qO- http://backend-api.ex28-backend.svc.cluster.local:8080/`
 - Debug: `k describe networkpolicy <name>` shows selectors AND rules clearly
 - **Order matters:** ingress applied to destination pod, egress to source pod. Both must allow for traffic to flow.
 - **Timeouts mean denial:** If `curl` hangs with no response, the policy is likely dropping packets (good sign policies work!)
@@ -84,7 +104,7 @@ If your CNI doesn't enforce policies, the NetworkPolicy objects exist but traffi
 
 > **Bidirectional Rule Trap (Most Common Exam Failure):** Created perfect ingress rules on backend, but traffic was still blocked. Forgotten step: egress rules on the SOURCE pod (frontend). NetworkPolicy enforces BOTH ingress (destination) and egress (source). If frontend has default-deny egress without explicit allowlist, traffic never leaves. BOTH sides must say yes. Common test failure: "I wrote the policy correctly but traffic didn't flow."
 >
-> **DNS Discovery Broken by Network Policy:** All pods suddenly can't resolve service names (`nslookup kubernetes.default` times out). Usually because: I wrote app traffic rules but forgot explicit DNS egress. DNS runs on `kube-dns` service (usually IP 10.96.0.10) port UDP 53. Every namespace getting egress restriction needs an explicit "allow-dns-egress" rule. This breaks service discovery and confuses exam candidates.
+> **DNS Discovery Broken by Network Policy:** All pods suddenly can't resolve service names (`nslookup kubernetes.default` times out). When egress is isolated, explicitly allow UDP and TCP port 53 to the CoreDNS Pods selected by the `k8s-app=kube-dns` label in `kube-system`. Select the Pods rather than hard-coding a ClusterIP, which can differ between clusters.
 >
 > **Label Matching Case Sensitivity (Silent Failure):** Policy says `tier: backend` but pod is labeled `tier: Backend` (capital B). Label matching is CASE-SENSITIVE and fails silently with no error message. Traffic just blocks with no indication why. Fix: `kubectl get pods --show-labels` to verify exact label values, then compare with policy `.spec.podSelector.matchLabels`.
 >
@@ -99,129 +119,193 @@ If your CNI doesn't enforce policies, the NetworkPolicy objects exist but traffi
 ## Verify
 
 ```bash
-# Pods are running in correct namespaces
-k get pods -A
-
-# NetworkPolicies exist
-k get networkpolicies -A
-
-# From frontend, test connectivity
-k exec -it <frontend-pod> -n frontend -- curl http://backend.<backend>.svc.cluster.local:8080
-# Should succeed
-
-# From frontend, try database (should fail)
-k exec -it <frontend-pod> -n frontend -- curl http://database.<database>.svc.cluster.local:6379
-# Should timeout/fail
-
-# Test DNS works
-k exec -it <any-pod> -- nslookup kubernetes.default
-# Should succeed
+bash exercises/28-network-policy-complex/verify.sh
 ```
+
+The verifier first confirms all fixture listeners are healthy. It then checks allowed frontend-to-backend HTTP, allowed backend-to-Redis TCP, three denied paths, and DNS from all namespaces. It prints a score and exits nonzero unless every check passes. If a denied path connects, confirm the CNI enforces NetworkPolicy before changing correct selectors.
 
 ## Cleanup
 
 ```bash
-k delete ns frontend backend database
+bash exercises/28-network-policy-complex/reset.sh
 ```
 
 <details>
 <summary>Solution</summary>
 
 ```bash
-# Create namespaces
-k create ns frontend backend database
-
-# Label namespaces for cross-ns selection
-k label ns frontend name=frontend
-k label ns backend name=backend
-k label ns database name=database
-
-# Deploy frontend
-k run frontend-web -n frontend --image=nginx:1.27 --labels=tier=frontend
-
-# Deploy backend
-k run backend-api -n backend --image=busybox:1.36 --command sleep 3600 --labels=tier=backend
-
-# Deploy database
-k run database-redis -n database --image=busybox:1.36 --command sleep 3600 --labels=tier=database
-
-# Create services
-k expose pod frontend-web -n frontend --port=80 --type=ClusterIP
-k expose pod backend-api -n backend --port=8080 --type=ClusterIP
-k expose pod database-redis -n database --port=6379 --type=ClusterIP
-
-# Allow frontend → backend
-cat <<EOF | k apply -f -
+cat <<'YAML' | kubectl apply -f -
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: ex28-frontend
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: ex28-backend
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: ex28-database
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: ex28-frontend
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: ex28-backend
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: ex28-database
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-frontend-to-backend
-  namespace: backend
+  namespace: ex28-frontend
 spec:
   podSelector:
-    matchLabels:
-      tier: backend
-  policyTypes:
-  - Ingress
+    matchLabels: {tier: frontend}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ex28-backend
+      podSelector:
+        matchLabels: {tier: backend}
+    ports:
+    - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-to-backend
+  namespace: ex28-backend
+spec:
+  podSelector:
+    matchLabels: {tier: backend}
+  policyTypes: [Ingress]
   ingress:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: frontend
+          kubernetes.io/metadata.name: ex28-frontend
+      podSelector:
+        matchLabels: {tier: frontend}
     ports:
-    - protocol: TCP
-      port: 8080
-EOF
-
-# Allow backend → database
-cat <<EOF | k apply -f -
+    - {protocol: TCP, port: 8080}
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-backend-to-database
-  namespace: database
+  namespace: ex28-backend
 spec:
   podSelector:
-    matchLabels:
-      tier: database
-  policyTypes:
-  - Ingress
+    matchLabels: {tier: backend}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ex28-database
+      podSelector:
+        matchLabels: {tier: database}
+    ports:
+    - {protocol: TCP, port: 6379}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-to-database
+  namespace: ex28-database
+spec:
+  podSelector:
+    matchLabels: {tier: database}
+  policyTypes: [Ingress]
   ingress:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: backend
+          kubernetes.io/metadata.name: ex28-backend
+      podSelector:
+        matchLabels: {tier: backend}
     ports:
-    - protocol: TCP
-      port: 6379
-EOF
+    - {protocol: TCP, port: 6379}
+YAML
 
-# Allow DNS egress from all namespaces
-for ns in frontend backend database; do
-cat <<EOF | k apply -f -
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-dns-egress
-  namespace: $ns
-spec:
-  podSelector: {}
-  policyTypes:
-  - Egress
-  egress:
-  - to: []
-    ports:
-    - protocol: UDP
-      port: 53
-EOF
-done
-
-# Test connectivity
-# Frontend → Backend (should work)
-k exec -it $(k get po -n frontend -o name | head -1) -n frontend -- curl -m 2 http://backend-api.backend.svc.cluster.local:8080
-
-# Frontend → Database (should fail)
-k exec -it $(k get po -n frontend -o name | head -1) -n frontend -- curl -m 2 http://database-redis.database.svc.cluster.local:6379
+bash exercises/28-network-policy-complex/verify.sh
 ```
 
 </details>
